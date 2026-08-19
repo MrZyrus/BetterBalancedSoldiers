@@ -1,18 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Reflection;
 using Artitas;
 using Artitas.Utils;
+using Common;
 using Common.Components;
 using Common.Systems;
 using HarmonyLib;
 using log4net;
 using Xenonauts.Common.Assets.Identifiers;
-using Xenonauts.Common.Components;
 using Xenonauts.Common.Components.Combatant;
 using Xenonauts.Common.Stats;
-using Xenonauts.Strategy.Utils;
 
 
 namespace BetterBalancedSoldiers.Patches
@@ -20,19 +20,21 @@ namespace BetterBalancedSoldiers.Patches
     [HarmonyPatch(typeof(ActorGenerationSystem), nameof(ActorGenerationSystem.GenerateActor))]
     public static class GenerateActorPatch
     {
-        private static readonly ILog Log = ArtitasLogger.GetLogger(MethodBase.GetCurrentMethod()!.DeclaringType);
+        private static readonly ILog Log = ArtitasLogger.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
         private static readonly Random Rng = new Random();
 
-        private const int BaseTargetStatTotal = 300;
-
-        private static readonly HashSet<Type> CoreStatTypes = new HashSet<Type>
+        // By storing a dictionary of types to getters, we can iteratively fetch the types we need
+        // instead of running six loops through the template's component list to find them. --Dalo
+        //
+        // Turns out we don't need the type anymore. Enum's good for something, though! --Dalo
+        private static readonly Dictionary<ExperienceComponent.Attribute, Func<Template, RangeComponent>> CoreStatTypes = new Dictionary<ExperienceComponent.Attribute, Func<Template, RangeComponent>>
         {
-            typeof(HitPoints),
-            typeof(TimeUnits),
-            typeof(Accuracy),
-            typeof(Bravery),
-            typeof(Reflexes),
-            typeof(Strength)
+            { ExperienceComponent.Attribute.HitPoints, template => template.Get<HitPoints>() },
+            { ExperienceComponent.Attribute.TimeUnits, template => template.Get<TimeUnits>() },
+            { ExperienceComponent.Attribute.Accuracy, template => template.Get<Accuracy>() },
+            { ExperienceComponent.Attribute.Bravery, template => template.Get<Bravery>() },
+            { ExperienceComponent.Attribute.Reflexes, template => template.Get<Reflexes>() },
+            { ExperienceComponent.Attribute.Strength, template => template.Get<Strength>() }
         };
 
         private class StatData
@@ -40,81 +42,63 @@ namespace BetterBalancedSoldiers.Patches
             public RangeComponent Component { get; }
             public float MinStat { get; }
             public float MaxStat { get; }
+            public float LevelBonus { get; }
 
-            public StatData(RangeComponent component, float minStat, float maxStat)
+            public StatData(RangeComponent component, float minStat, float maxStat, float levelBonus)
             {
                 Component = component;
                 MinStat = minStat;
                 MaxStat = maxStat;
+                LevelBonus = levelBonus;
             }
         }
 
         [HarmonyPostfix]
         public static void Postfix(Template actorData, ref Template __result)
         {
-            // Step 1: Guard check — verify the generated actor is a Xenonaut human soldier; skip everything otherwise.
-            var bodyIdent = __result.Get<BodyIdentifierComponent>(true);
-            bool isXenonautSoldier = bodyIdent != null &&
-                                     bodyIdent.group.Is(RoleGroup.Xenonaut()) &&
-                                     bodyIdent.species.Is(Species.Human()) &&
-                                     __result.IsSoldier();
-            if (!isXenonautSoldier) return;
+            // Step 1: Guard check — get TargetStatsComponent to detect target total; skip if no nonpositive value exists.
+            var bodyIdent = __result.Get<BodyIdentifierComponent>();
+            var targetStats = __result.Get<TargetStatsComponent>();
+            var progressHistory = __result.Get<ProgressHistoryComponent>();
+            if (targetStats == null || targetStats.Value < 1) return;
             
-            string soldierName = __result?.Get<NameComponent>(true)?.value ?? "Unnamed Recruit";
+            string soldierName = __result.Get<NameComponent>()?.value ?? "Unnamed Recruit";
             string groupStr = bodyIdent?.group?.ToString() ?? "Unknown Group";
             string speciesStr = bodyIdent?.species?.ToString() ?? "Unknown Species";
 
             Log.Info($"[BetterBalancedSoldiers] Intercepted actor generation for: '{soldierName}' | Group: {groupStr} | Species: {speciesStr}");
 
-            var templateRef = actorData.Get<Artitas.Components.TemplateReferenceComponent>(true);
+            var templateRef = actorData.Get<Artitas.Components.TemplateReferenceComponent>();
             Log.Info($"[BetterBalancedSoldiers] Template Ref: {templateRef}");
             
-            // Step 2: Calculate the target stat total by starting from the base and adding any rank-up promotion bonuses.
-            var historyComp = __result.Get<ProgressHistoryComponent>(true);
-            float rankStatBonus = 0f;
-            if (historyComp != null)
-            {
-                foreach (Type statType in CoreStatTypes)
-                {
-                    if (Enum.TryParse<ExperienceComponent.Attribute>(statType.Name, out var attr))
-                    {
-                        rankStatBonus += historyComp.GetHowMuchGotUpgraded(attr);
-                    }
-                }
-            }
-            int targetStatTotal = BaseTargetStatTotal + (int)Math.Round(rankStatBonus);
+            // Step 2: Calculate the final stat total by randomizing inside the provided range.
+            int targetStatTotal = targetStats.RandomInt();
 
-            Log.Info($"[BetterBalancedSoldiers] Base Target: {BaseTargetStatTotal} | Rank Upgrades Added: {rankStatBonus} | Final Target: {targetStatTotal}");
+            Log.Info($"[BetterBalancedSoldiers] Base Target: {targetStats.ToDisplayString()} | Final Target: {targetStatTotal}");
 
-            // Step 3: Collect the original template stat bounds and the result's rolled stat values for all core stats.
-            Dictionary<Type, RangeComponent> originalStats = new Dictionary<Type, RangeComponent>();
-            foreach (IComponent originalComp in actorData.GetMergedComponents(null))
-            {
-                if (originalComp is RangeComponent origStat && CoreStatTypes.Contains(origStat.GetType()))
-                {
-                    originalStats[origStat.GetType()] = origStat;
-                }
-            }
-
+            // Step 3: Collect the original template stat bounds, the result's rolled stat values, and levelups for all core stats.
             List<StatData> statsToBalance = new List<StatData>();
             float initialSum = 0f;
-
-            foreach (IComponent resultComp in __result.GetMergedComponents(null))
+            foreach (KeyValuePair<ExperienceComponent.Attribute, Func<Template, RangeComponent>> statType in CoreStatTypes)
             {
-                Type compType = resultComp.GetType();
-                if (resultComp is RangeComponent resultStat && CoreStatTypes.Contains(compType))
-                {
-                    float minStat = originalStats.TryGetValue(resultStat.GetType(), out var origMin) ? origMin.Minimum : resultStat.Minimum;
-                    float maxStat = originalStats.TryGetValue(resultStat.GetType(), out var origMax) ? origMax.Maximum : resultStat.Maximum;
+                var originalStat = statType.Value(actorData);
+                var resultStat = statType.Value(__result);
+                // Shouldn't ever happen, but just to be safe. --Dalo
+                if (resultStat == null) continue;
 
-                    statsToBalance.Add(new StatData(resultStat, minStat, maxStat));
-                    initialSum += resultStat.Value;
+                // Suspicious: If actorData has originalStat, then why do we ask
+                // for resultStat's contribution here? Suggest further investigation. --Dalo
+                float minStat = originalStat != null ? originalStat.Minimum : resultStat.Minimum;
+                float maxStat = originalStat != null ? originalStat.Maximum : resultStat.Maximum;
+                float levelBonus = progressHistory != null ? progressHistory.GetHowMuchGotUpgraded(statType.Key) : 0f;
 
-                    Log.Info($"  -> {resultStat.GetType().Name}: Initial Roll = {resultStat.Value} (Bounds: [{minStat} - {maxStat}])");
-                }
+                statsToBalance.Add(new StatData(resultStat, minStat, maxStat, levelBonus));
+                initialSum += resultStat.Value - levelBonus;
+
+                Log.Info($"  -> {statType.Key}: Initial Roll = {resultStat.Value - levelBonus} (Bounds: [{minStat} - {maxStat}]) | Level Bonus = {levelBonus}");
             }
 
-            if (statsToBalance.Count == 0 || initialSum <= 0f)
+            if (statsToBalance.Count != CoreStatTypes.Count || initialSum <= 0f)
             {
                 Log.Warn($"[BetterBalancedSoldiers] Invalid stat state on '{soldierName}'. Skipping balancing.");
                 return;
@@ -128,8 +112,8 @@ namespace BetterBalancedSoldiers.Patches
 
             foreach (StatData item in statsToBalance)
             {
-                int proposedVal = (int)Math.Round(item.Component.Value * scaleFactor);
-                int clampedVal = (int)Math.Clamp(proposedVal, (int)item.MinStat, (int)item.MaxStat);
+                int proposedVal = (int) Math.Round((item.Component.Value - item.LevelBonus) * scaleFactor);
+                int clampedVal = Math.Clamp(proposedVal, (int)item.MinStat, (int)item.MaxStat);
 
                 item.Component.Set(item.Component.DefaultMinimum(clampedVal), clampedVal, item.Component.DefaultMaximum(clampedVal));
                 postScaleSum += clampedVal;
@@ -138,7 +122,7 @@ namespace BetterBalancedSoldiers.Patches
             // Step 5: Distribute any remaining points (from rounding/clamping) one-by-one to randomly chosen stats that still have headroom.
             int remainder = targetStatTotal - postScaleSum;
 
-            if (remainder != 0 && statsToBalance.Count > 0)
+            if (remainder != 0)
             {
                 Log.Info($"[BetterBalancedSoldiers] Distributing remainder ({remainder} pts) 1-by-1 to valid candidates...");
     
@@ -172,10 +156,19 @@ namespace BetterBalancedSoldiers.Patches
                 Log.Info($"[BetterBalancedSoldiers] Remainder distribution completed in {loopsTaken} iteration(s). Remaining points left unallocated: {remainder}");
             }
 
+            // Step 6: Reapply level bonuses lost in the previous steps.
+            int totalLevelBonus = 0;
+            foreach (StatData item in statsToBalance)
+            {
+                if (item.Component is HitPoints hp) hp.Maximum += item.LevelBonus;
+                item.Component.Add(item.LevelBonus);
+                totalLevelBonus += (int) item.LevelBonus;
+            }
+
             AccessTools.Method(typeof(ActorGenerationSystem), "UpdateDependentRangesOnCombatant")
                        ?.Invoke(null, new object[] { __result });
 
-            Log.Info($"[BetterBalancedSoldiers] Rebalance complete for '{soldierName}' | Final Total = {postScaleSum} / {targetStatTotal}\n");
+            Log.Info($"[BetterBalancedSoldiers] Rebalance complete for '{soldierName}' | Final Total = {postScaleSum} / {targetStatTotal}, plus {totalLevelBonus} from rank progression\n");
         }
     }
 }

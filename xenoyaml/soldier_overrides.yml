@@ -1,0 +1,35 @@
+$schemaVersion: 1.0.0
+$builders:
+  # Basically a project-wide macro letting us more concisely
+  # define a TargetStatsComponent.
+  $TargetStats:
+    $args:
+      - $min: $val
+      - $val
+      - $max: $val
+    :BetterBalancedSoldiers.TargetStatsComponent:
+      _min: $min
+      _val: $val
+      _max: $max
+
+strategy:
+  masters/actor/combatant/human/xenonauts:
+    soldier_master:
+      parent: $next # Built-in macro resolving to the template being overridden.
+      $path: "" # The full path is already specified by the YAML subtree, but XenoYAML needs a $path to recognize this subtree as an Artitas template.
+      components:
+        $TargetStats: 300
+
+    soldier_master_plus5stats:
+      parent: $next
+      $path: ""
+      components:
+        $TargetStats: 330
+
+  # Turns out these are the sergeants from the rescue mission!
+  actor/combatant/human/xenonauts/rank:
+    sergeant_rescuesoldiers:
+      parent: $next
+      $path: ""
+      components:
+        $TargetStats: 330 # Off the cuff, it looks like these guys have a tighter range but average the same as plus5stats.
