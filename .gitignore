@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+
+# IDE / Editor
+.idea/
+.vs/
+*.user
+*.suo
+
+# Local build config
+local.props
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,11 @@
+<Project>
+    <Import Project="local.props" Condition="Exists('local.props')" />
+    <PropertyGroup>
+        <!-- Path to Xenonauts 2 DLLs: Replace this path with the path to Xenonaut's installation folder -->
+        <GameFolder Condition="'$(GameFolder)' == ''">$(XENONAUTS2_GAME_FOLDER)</GameFolder>
+        <!-- Path to all external DLLs: Replace this path with either the path to Xenonaut's installation folder or your local cache folder if you are compiling against the code base. -->
+        <CacheFolder Condition="'$(CacheFolder)' == ''">$(XENONAUTS2_CACHE_FOLDER)</CacheFolder>
+        <!-- Mod root folder in your home directory: Replace this with the path to your mod's root folder (E.g. My Games/Xenonauts 2/Mods/<mod_name>) so the binaries will auto-copy on build.  -->
+        <ModInstanceFolder Condition="'$(ModInstanceFolder)' == ''">$(XENONAUTS2_MOD_FOLDER)</ModInstanceFolder>
+    </PropertyGroup>
+</Project>

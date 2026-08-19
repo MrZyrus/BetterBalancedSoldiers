@@ -1,0 +1,17 @@
+﻿{
+  "version": "0.0.4",
+  "asset": {
+    "Name": "Better Balanced Soldiers",
+    "UID": "25a1670a-e527-44bc-82e6-317b4bea9b40",
+    "Description": "Better balanced soldiers, not entirely random, total stats will always be 300 or higher depending on rank or bonuses",
+    "Author": "Zyrus",
+    "Website": "",
+    "Tags": [
+      "Balance",
+      "Mod"
+    ],
+    "Version": "1.0.0",
+    "$type": "Common.Content.DataStructures.ContentPackManifest"
+  },
+  "$type": "Common.Content.DataStructures.VersionedAsset"
+}
